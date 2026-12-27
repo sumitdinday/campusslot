@@ -1,11 +1,13 @@
 """HTTP integration, business invariants, persistence and concurrency checks."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from campusslot.main import create_app
@@ -109,6 +111,32 @@ class CampusSlotTests(unittest.TestCase):
         self.assertEqual(self.events(event)["waitlisted"],1)
         audit=self.client.get("/api/admin/overview").json()["audit"]
         self.assertEqual(audit[0]["action"],"promoted")
+
+    def test_active_list_remains_consistent_when_cancellation_interleaves(self):
+        event = self.create_event()
+        booking = self.book(event, 1)
+        cancellations = []
+
+        @contextmanager
+        def racing_connection(path):
+            with connect(path) as conn:
+                def before_query(sql):
+                    # Cancel via a separate connection just before the detail
+                    # query runs. The old two-stage list selected active IDs
+                    # first, then returned a cancelled row from a later snapshot.
+                    if "SELECT r.*" in sql and not cancellations:
+                        cancellations.append(service.cancel(path, booking["id"], 1))
+                conn.set_trace_callback(before_query)
+                yield conn
+
+        with patch.object(service, "connect", racing_connection):
+            response = self.client.get("/api/reservations", params={"student_id": 1})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(cancellations and cancellations[0]["changed"])
+        self.assertFalse(any(row["status"] == "cancelled" for row in response.json()))
+        # History must still expose the cancelled reservation.
+        row = next(row for row in self.bookings(1) if row["id"] == booking["id"])
+        self.assertEqual(row["status"], "cancelled")
 
     def test_cancelled_waitlist_does_not_release_seat_or_promote(self):
         event=self.create_event()

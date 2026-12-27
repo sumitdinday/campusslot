@@ -49,16 +49,17 @@ def search_events(path, query="", category="", availability="all"):
     events = [event_with_counts(row) for row in rows]
     return [event for event in events if availability == "all" or event["availability"] == availability]
 
-def reservation_snapshot(conn, reservation_id):
-    row = conn.execute("""
+RESERVATION_QUERY = """
       SELECT r.*, e.title, e.category, e.venue, e.starts_at, s.name AS student_name,
         CASE WHEN r.status='waitlisted' THEN
             (SELECT COUNT(*) FROM reservations q
              WHERE q.event_id=r.event_id AND q.status='waitlisted' AND q.id<=r.id)
         ELSE NULL END AS queue_position
       FROM reservations r JOIN events e ON e.id=r.event_id JOIN students s ON s.id=r.student_id
-      WHERE r.id=?
-    """, (reservation_id,)).fetchone()
+"""
+
+def reservation_snapshot(conn, reservation_id):
+    row = conn.execute(RESERVATION_QUERY + " WHERE r.id=?", (reservation_id,)).fetchone()
     return dict(row) if row else None
 
 def book(path, event_id, student_id):
@@ -109,9 +110,13 @@ def cancel(path, reservation_id, student_id):
 def list_reservations(path, student_id, include_cancelled=False):
     with connect(path) as conn:
         student_exists(conn, student_id)
-        where = "student_id=?" + ("" if include_cancelled else " AND status!='cancelled'")
-        rows = conn.execute("SELECT id FROM reservations WHERE " + where + " ORDER BY id DESC", (student_id,)).fetchall()
-        return [reservation_snapshot(conn, row["id"]) for row in rows]
+        # One statement reads the filter, reservation details and queue
+        # positions from the same database snapshot; avoid per-row queries.
+        where = "r.student_id=?" + ("" if include_cancelled else " AND r.status!='cancelled'")
+        rows = conn.execute(
+            RESERVATION_QUERY + " WHERE " + where + " ORDER BY r.id DESC", (student_id,)
+        ).fetchall()
+        return [dict(row) for row in rows]
 
 def admin_stats(path):
     # One read transaction gives a consistent snapshot across all queries.
