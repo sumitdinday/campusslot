@@ -143,13 +143,13 @@ document.addEventListener("click", async (event)=>{
     if(btn.dataset.book){
       const out = await api("/reservations","POST",{ event_id:Number(btn.dataset.book),student_id:owner });
       const reservation = out.reservation;
-      notify(reservation.status === "confirmed" ? "Seat confirmed!" : "Added to waitlist · position #" + reservation.queue_position);
+      if (state.student === owner) notify(reservation.status === "confirmed" ? "Seat confirmed!" : "Added to waitlist · position #" + reservation.queue_position);
     } else if(btn.dataset.cancel) {
       const out = await api("/reservations/"+Number(btn.dataset.cancel)+"/cancel","POST",{ student_id:owner });
-      notify(out.promoted?"Cancelled. The next student was automatically promoted.":"Reservation cancelled.");
+      if (state.student === owner) notify(out.promoted?"Cancelled. The next student was automatically promoted.":"Reservation cancelled.");
     }
     await render();
-  } catch(err){ notify(err.message,true); btn.disabled=false; }
+  } catch(err){ if (state.student === owner) notify(err.message,true); btn.disabled=false; }
 });
 document.addEventListener("input",(e)=>{
   if(e.target.id==="event-search") {
@@ -160,7 +160,14 @@ document.addEventListener("input",(e)=>{
   }
 });
 document.addEventListener("change",(e)=>{
-  if(e.target.id==="student-select"){ state.student=Number(e.target.value); localStorage.setItem("campusslot_student",String(state.student)); render(); }
+  if(e.target.id==="student-select"){
+    const nextStudent = Number(e.target.value);
+    if (nextStudent !== state.student) {
+      clearTimeout(toastTimer);
+      $("#status").hidden = true;
+    }
+    state.student=nextStudent; localStorage.setItem("campusslot_student",String(state.student)); render();
+  }
   if(e.target.id==="category-filter"){ state.category=e.target.value; searchEvents(); }
   if(e.target.id==="availability-filter"){ state.availability=e.target.value; searchEvents(); }
   if(e.target.id==="show-cancelled"){ state.includeCancelled=e.target.checked; render(); }

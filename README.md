@@ -102,10 +102,11 @@ Examples use only local synthetic data. An invalid student/event returns a 404, 
 
 ```bash
 python -m unittest discover -s tests -v
-node --check campusslot/static/app.js  # optional syntax check with Node.js
+node --check campusslot/static/app.js
+node --test tests/test_reservation_feedback.js
 ```
 
-The test suite uses temporary SQLite databases, not your demo database. It exercises the actual FastAPI HTTP routes, demo seeding and persistence, SQL wildcard escaping, ownership checks, queue ordering, capacity protection, input validation, concurrent duplicate submissions and a concurrent cancel/book race.
+The test suite uses temporary SQLite databases, not your demo database. It exercises the actual FastAPI HTTP routes, demo seeding and persistence, SQL wildcard escaping, ownership checks, queue ordering, capacity protection, input validation, concurrent duplicate submissions and a concurrent cancel/book race. The Node tests also exercise delayed reservation responses while switching demo students.
 
 Optional browser end-to-end test (requires a local Chromium binary):
 
