@@ -101,10 +101,14 @@ def create_app(db_path: str | None = None):
     def create_event(body: EventInput):
         # Demo administrator only. Production deployments require authentication.
         with write_transaction(path) as conn:
+            # The validated start may have expired while waiting for SQLite's
+            # write lock. Recheck before attempting the insert.
+            if body.starts_at <= datetime.now(timezone.utc):
+                raise service.ServiceError(409, "This event has already started.")
             cur = conn.execute(
                 "INSERT INTO events(title,category,description,venue,starts_at,capacity) VALUES(?,?,?,?,?,?)",
                 (body.title, body.category, body.description, body.venue,
-                 body.starts_at.isoformat(timespec="seconds"), body.capacity),
+                 body.starts_at.isoformat(), body.capacity),
             )
             row = conn.execute(service.COUNT_QUERY + " WHERE e.id=?", (cur.lastrowid,)).fetchone()
             return service.event_with_counts(row)

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from campusslot.main import create_app
 from campusslot.db import connect, write_transaction, utc_now
-from campusslot import service
+from campusslot import main as api, service
 
 
 class CampusSlotTests(unittest.TestCase):
@@ -196,6 +196,79 @@ class CampusSlotTests(unittest.TestCase):
         self.assertEqual(self.events(event)["availability"],"ended")
         self.assertEqual(self.client.post("/api/reservations",json={"event_id":event,"student_id":2}).status_code,409)
         self.assertEqual(self.client.post(f"/api/reservations/{reservation['id']}/cancel",json={"student_id":1}).status_code,409)
+
+    def test_fractional_start_time_survives_round_trip_and_booking(self):
+        class Clock(datetime):
+            current = datetime(2035, 4, 5, 12, 0, 0, 100_000, tzinfo=timezone.utc)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+        # ISO-8601 clients commonly include milliseconds and a UTC offset.
+        # Both requests are still future within the current second.
+        earlier = datetime.fromisoformat("2035-04-05T17:30:00.200000+05:30")
+        later = datetime.fromisoformat("2035-04-05T17:30:00.900000+05:30")
+        body = {
+            "title":"Fractional start workshop", "category":"Engineering",
+            "description":"Verify precision at event boundaries.",
+            "venue":"Test lab", "capacity":2,
+        }
+
+        with patch.object(api, "datetime", Clock), patch.object(service, "datetime", Clock):
+            # Insert in reverse chronological order to expose sorting errors.
+            late_response = self.client.post("/api/admin/events", json={**body, "starts_at":later.isoformat()})
+            early_response = self.client.post("/api/admin/events", json={**body, "starts_at":earlier.isoformat()})
+            self.assertEqual(late_response.status_code, 201, late_response.text)
+            self.assertEqual(early_response.status_code, 201, early_response.text)
+            late, early = late_response.json(), early_response.json()
+            self.assertEqual(datetime.fromisoformat(late["starts_at"]), later)
+            self.assertEqual(datetime.fromisoformat(early["starts_at"]), earlier)
+            self.assertEqual(late["availability"], "open")
+            self.assertEqual(early["availability"], "open")
+            found = self.client.get("/api/events",params={"q":body["title"],"availability":"open"}).json()
+            self.assertEqual([row["id"] for row in found], [early["id"], late["id"]])
+            self.assertEqual(self.book(late["id"],1)["status"],"confirmed")
+            # Once the clock passes the earlier event, only the later event remains open.
+            Clock.current = datetime(2035,4,5,12,0,0,500_000,tzinfo=timezone.utc)
+            self.assertEqual(self.events(early["id"])["availability"],"ended")
+            self.assertEqual(self.events(late["id"])["availability"],"open")
+            self.assertEqual(self.client.post("/api/reservations",json={"event_id":early["id"],"student_id":2}).status_code,409)
+            self.assertEqual(self.book(late["id"],2)["status"],"confirmed")
+            Clock.current = later.astimezone(timezone.utc)
+            self.assertEqual(self.events(late["id"])["availability"],"ended")
+
+    def test_event_time_rechecked_after_waiting_for_write_lock(self):
+        class Clock(datetime):
+            current = datetime(2035, 4, 5, 12, 0, 0, tzinfo=timezone.utc)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.current.astimezone(tz) if tz else cls.current.replace(tzinfo=None)
+
+        starts_at = Clock.current + timedelta(seconds=1)
+        before = self.client.get("/api/admin/overview").json()["totals"]["events"]
+
+        @contextmanager
+        def delayed_transaction(path):
+            # The incoming request is timely, but the lock was acquired only
+            # when the event has started. Use the actual database transaction.
+            with write_transaction(path) as conn:
+                Clock.current = starts_at
+                yield conn
+
+        body = {
+            "title":"Expired while waiting", "category":"Engineering",
+            "description":"This event expires before the write begins.",
+            "venue":"Test lab", "capacity":1, "starts_at":starts_at.isoformat(),
+        }
+        with patch.object(api, "datetime", Clock), patch.object(service, "datetime", Clock):
+            with patch.object(api, "write_transaction", delayed_transaction):
+                response = self.client.post("/api/admin/events", json=body)
+            self.assertEqual(response.status_code,409,response.text)
+            self.assertIn("started",response.json()["detail"].lower())
+            after = self.client.get("/api/admin/overview").json()["totals"]["events"]
+            self.assertEqual(after,before)
 
     def test_database_rejects_overbooking_even_if_service_bypassed(self):
         event=self.create_event()

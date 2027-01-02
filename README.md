@@ -78,7 +78,7 @@ The important invariant is `confirmed <= capacity` at every committed state. Pro
 
 ## API examples
 
-All timestamps are ISO-8601 with time zones. Paths are under `/api`.
+All timestamps are ISO-8601 with time zones. Event start times are normalized to UTC without discarding fractional seconds. An event that starts while creation waits for the database write lock is rejected with HTTP 409 instead of being inserted as an already-ended event. Paths are under `/api`.
 
 | Method and endpoint | Purpose |
 |---|---|
@@ -106,7 +106,7 @@ node --check campusslot/static/app.js
 node --test tests/test_reservation_feedback.js
 ```
 
-The test suite uses temporary SQLite databases, not your demo database. It exercises the actual FastAPI HTTP routes, demo seeding and persistence, SQL wildcard escaping, ownership checks, queue ordering, capacity protection, input validation, concurrent duplicate submissions and a concurrent cancel/book race. The Node tests also exercise delayed reservation responses while switching demo students.
+The test suite uses temporary SQLite databases, not your demo database. It exercises the actual FastAPI HTTP routes, demo seeding and persistence, SQL wildcard escaping, ownership checks, queue ordering, capacity protection, input validation, concurrent duplicate submissions and a concurrent cancel/book race. The Node tests also exercise delayed reservation responses while switching demo students. HTTP regression tests cover fractional start-time round trips, event ordering and booking cutoffs, and a create request whose event start expires while waiting for the write lock.
 
 Optional browser end-to-end test (requires a local Chromium binary):
 
